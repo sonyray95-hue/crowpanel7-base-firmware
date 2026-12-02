@@ -12,6 +12,9 @@ _DATA_PINS = (
     14, 21, 47, 48, 45,
 )
 
+_REFS = []
+
+
 class Backlight:
     def __init__(self, pin_num=2, freq=1200):
         self._pwm = PWM(Pin(pin_num), freq=freq)
@@ -21,12 +24,14 @@ class Backlight:
         pct = max(0, min(100, int(pct)))
         self._pwm.duty_u16(int((pct / 100.0) * 65535))
 
+
 class _GT911Indev:
     def __init__(self, i2c, addr=0x5D):
         self.i2c = i2c
         self.addr = addr
         self.last_x = 0
         self.last_y = 0
+        self.indev = None
 
     def read_cb(self, indev, data):
         try:
@@ -54,6 +59,7 @@ class _GT911Indev:
         data.point.y = self.last_y
         data.state = lv.INDEV_STATE.RELEASED
 
+
 def init(pclk_hz=12_000_000, backlight_pct=100):
     bl = Backlight(pin_num=2)
     bl.set_percent(backlight_pct)
@@ -79,22 +85,26 @@ def init(pclk_hz=12_000_000, backlight_pct=100):
         de_idle_high=False,
         pclk_idle_high=False,
         pclk_active_low=True,
-        rgb565_dither=True,
+        rgb565_dither=False,
     )
 
-    buf1 = bus.allocate_framebuffer(WIDTH * 20 * 2, lcd_bus.MEMORY_INTERNAL | lcd_bus.MEMORY_DMA)
+    buf1 = bus.allocate_framebuffer(WIDTH * HEIGHT * 2, lcd_bus.MEMORY_SPIRAM)
+    buf2 = bus.allocate_framebuffer(WIDTH * HEIGHT * 2, lcd_bus.MEMORY_SPIRAM)
 
     disp = rgb_display.RGBDisplay(
         data_bus=bus,
         display_width=WIDTH,
         display_height=HEIGHT,
         frame_buffer1=buf1,
+        frame_buffer2=buf2,
         color_space=lv.COLOR_FORMAT.RGB565,
         rgb565_byte_swap=False,
     )
     disp.set_power(True)
 
     touch_drv = None
+    i2c = None
+    indev = None
     try:
         i2c = I2C(0, scl=Pin(20), sda=Pin(19), freq=100000)
         devs = i2c.scan()
@@ -104,7 +114,10 @@ def init(pclk_hz=12_000_000, backlight_pct=100):
             indev = lv.indev_create()
             indev.set_type(lv.INDEV_TYPE.POINTER)
             indev.set_read_cb(touch_drv.read_cb)
+            touch_drv.indev = indev
     except Exception as e:
         print("GT911 Init Hinweis:", e)
 
+    _REFS.clear()
+    _REFS.extend((bl, bus, buf1, buf2, disp, i2c, touch_drv, indev))
     return disp, bl, touch_drv
