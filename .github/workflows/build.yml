@@ -1,0 +1,49 @@
+name: Build CrowPanel 7.0 Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Build-Werkzeuge installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git wget flex bison gperf python3 python3-pip \
+            python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
+
+      - name: lvgl_micropython herunterladen
+        run: |
+          git clone https://github.com/lvgl-micropython/lvgl_micropython.git build_lvgl
+
+      - name: Frozen-Manifest erstellen
+        run: |
+          printf 'freeze("%s/frozen")\nrequire("sdcard")\nrequire("ntptime")\nrequire("urequests")\n' \
+            "$GITHUB_WORKSPACE" > "$GITHUB_WORKSPACE/custom_manifest.py"
+
+      - name: Firmware kompilieren (4MB Flash, 8MB Octal PSRAM, LVGL 9)
+        working-directory: build_lvgl
+        run: |
+          python3 make.py esp32 \
+            BOARD=ESP32_GENERIC_S3 \
+            BOARD_VARIANT=SPIRAM_OCT \
+            DISPLAY=rgb_display \
+            INDEV=gt911 \
+            FROZEN_MANIFEST="$GITHUB_WORKSPACE/custom_manifest.py" \
+            --flash-size=4 \
+            --optimize-size \
+            --enable-cdc-repl=n \
+            --enable-jtag-repl=n \
+            --enable-uart-repl=y
+
+      - name: Fertige .bin als Download bereitstellen
+        uses: actions/upload-artifact@v4
+        with:
+          name: crowpanel7-v3-lvgl9-firmware
+          path: build_lvgl/build/*.bin
