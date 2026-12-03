@@ -1,9 +1,6 @@
-name: Build CrowPanel 7.0 Firmware
+name: Build CrowPanel 7 LVGL9 (ESP32-S3, GT911, ohne USB-JTAG)
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 jobs:
@@ -11,104 +8,100 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Repository auschecken
-        uses: actions/checkout@v4
-        with:
-          path: repo
-
-      - name: System-Pakete und Schriftarten installieren
+      - name: Systempakete installieren
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential cmake ninja-build git \
-            python3-pip python3-venv \
-            libffi-dev libssl-dev dfu-util libusb-1.0-0 \
-            fonts-dejavu-core fonts-dseg
+            git wget flex bison gperf \
+            python3 python3-pip python3-venv \
+            cmake ninja-build ccache \
+            libffi-dev libssl-dev dfu-util libusb-1.0-0 build-essential
 
-      - name: lvgl_micropython und Submodule klonen
-        run: |
-          git clone --depth 1 https://github.com/lvgl-micropython/lvgl_micropython.git lvgl_micropython
-          cd lvgl_micropython
-          git submodule update --init --recursive
+      - name: lvgl_micropython auschecken
+        uses: actions/checkout@v4
+        with:
+          repository: lvgl-micropython/lvgl_micropython
+          path: lvgl_micropython
+          submodules: recursive
+          fetch-depth: 1
 
-      - name: Custom C-Fonts (Umlaute & 7-Segment) einkompilieren
+      - name: USB_SERIAL_JTAG fuer GPIO 19/20 (I2C) abschalten
         working-directory: lvgl_micropython
         run: |
-          SANS_TTF="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-          DSEG_TTF=$(find /usr/share/fonts -iname "*DSEG7Classic*Bold*.ttf" | head -n 1)
-          [ -z "$DSEG_TTF" ] && DSEG_TTF="$SANS_TTF"
+          BOARD_DIR="lib/micropython/ports/esp32/boards/ESP32_GENERIC_S3"
+          SDK_FILE="${BOARD_DIR}/sdkconfig.board"
 
-          for SZ in 14 18 24; do
-            npx --yes lv_font_conv --font "$SANS_TTF" --size $SZ --bpp 4 \
-              --format lvgl --lv-include "../../lvgl.h" \
-              --lv-font-name lv_font_scada_${SZ} --no-compress \
-              --range 0x20-0x7E,0xA0-0xFF,0x20AC \
-              -o lib/lvgl/src/font/lv_font_scada_${SZ}.c
-          done
+          echo "Bearbeite ${SDK_FILE}..."
+          cat << 'EOF' >> "${SDK_FILE}"
 
-          npx --yes lv_font_conv --font "$DSEG_TTF" --size 38 --bpp 4 \
-            --format lvgl --lv-include "../../lvgl.h" \
-            --lv-font-name lv_font_7seg_38 --no-compress \
-            --range 0x20-0x3B \
-            -o lib/lvgl/src/font/lv_font_7seg_38.c
-
-          if grep -q "const lv_font_t lv_font_montserrat_14" lib/lvgl/src/font/lv_font_montserrat_14.c; then
-            sed -i 's/^lv_font_t lv_font_/const lv_font_t lv_font_/' lib/lvgl/src/font/lv_font_scada_*.c lib/lvgl/src/font/lv_font_7seg_38.c
-          else
-            sed -i 's/^const lv_font_t lv_font_/lv_font_t lv_font_/' lib/lvgl/src/font/lv_font_scada_*.c lib/lvgl/src/font/lv_font_7seg_38.c
-          fi
-
-          sed -i 's/#define LV_FONT_MONTSERRAT_16 0/#define LV_FONT_MONTSERRAT_16 1/' lib/lvgl/lv_conf_template.h
-          sed -i 's/#define LV_FONT_MONTSERRAT_20 0/#define LV_FONT_MONTSERRAT_20 1/' lib/lvgl/lv_conf_template.h
-          sed -i 's/#define LV_FONT_MONTSERRAT_24 0/#define LV_FONT_MONTSERRAT_24 1/' lib/lvgl/lv_conf_template.h
-
-          python3 - << 'EOF'
-          p = "lib/lvgl/src/font/lv_font.h"
-          src = open(p).read()
-          decl = (
-              "LV_FONT_DECLARE(lv_font_scada_14)\n"
-              "LV_FONT_DECLARE(lv_font_scada_18)\n"
-              "LV_FONT_DECLARE(lv_font_scada_24)\n"
-              "LV_FONT_DECLARE(lv_font_7seg_38)\n"
-          )
-          target = "LV_FONT_DECLARE(lv_font_montserrat_14)"
-          assert target in src
-          open(p, "w").write(src.replace(target, target + "\n" + decl, 1))
+          # CrowPanel 7 Fix: GPIO 19/20 fuer GT911-I2C freigeben (Konsole laeuft ueber UART0/CH340)
+          CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+          CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+          # CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG is not set
+          # CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+          # CONFIG_TINYUSB_CDC_ENABLED is not set
           EOF
 
-      - name: Frozen-Module (crowpanel7, sdcard, ntptime, urequests) vorbereiten
+      - name: GT911, SD-Treiber und USB-Config analysieren
+        working-directory: lvgl_micropython
         run: |
-          mkdir -p lvgl_micropython/frozen_mods
-          cp repo/frozen/crowpanel7.py lvgl_micropython/frozen_mods/
+          echo "======================================"
+          echo "GIT VERSIONEN"
+          echo "======================================"
+          git rev-parse HEAD
+          git submodule status
 
-          for MOD in sdcard.py ntptime.py urequests.py; do
-            SRC=$(find lvgl_micropython/lib -name "$MOD" | head -n 1)
-            if [ -n "$SRC" ]; then
-              cp "$SRC" lvgl_micropython/frozen_mods/
-              echo "Frozen hinzugefuegt: $SRC"
-            else
-              echo "WARNUNG: $MOD nicht gefunden"
-            fi
-          done
+          echo "======================================"
+          echo "GT911 UND POINTER FRAMEWORK"
+          echo "======================================"
+          find . -type f \( \
+            -iname "*gt911*" -o \
+            -iname "*pointer_framework*" \
+          \) -not -path "*/.git/*" -print
 
-          FROZEN_ABS="$(pwd)/lvgl_micropython/frozen_mods"
-          MANIFEST="lvgl_micropython/lib/micropython/ports/esp32/boards/ESP32_GENERIC_S3/manifest.py"
-          echo "freeze(\"$FROZEN_ABS\")" >> "$MANIFEST"
+          echo "======================================"
+          echo "GT911 PYTHON QUELLCODE"
+          echo "======================================"
+          find . -type f -name "gt911.py" -not -path "*/.git/*" -print -exec sed -n '1,300p' {} \;
 
-      - name: Firmware kompilieren (ESP32-S3 Octal-PSRAM 4MB)
+          echo "======================================"
+          echo "POINTER FRAMEWORK QUELLCODE"
+          echo "======================================"
+          find . -type f -name "pointer_framework.py" -not -path "*/.git/*" -print -exec sed -n '1,300p' {} \;
+
+          echo "======================================"
+          echo "SD KARTEN TREIBER"
+          echo "======================================"
+          find . -type f \( \
+            -iname "*sdcard*" -o \
+            -iname "*sd_spi*" -o \
+            -iname "*sdmmc*" \
+          \) -not -path "*/.git/*" -print
+
+          echo "======================================"
+          echo "ESP32-S3 USB / CONSOLE CONFIG (NACH PATCH)"
+          echo "======================================"
+          grep -rn "USB_SERIAL_JTAG\|ESP_CONSOLE\|TINYUSB" lib/micropython/ports/esp32/boards/ESP32_GENERIC_S3/ 2>/dev/null || true
+
+      - name: Firmware fuer CrowPanel 7 kompilieren
         working-directory: lvgl_micropython
         run: |
           python3 make.py esp32 \
             BOARD=ESP32_GENERIC_S3 \
             BOARD_VARIANT=SPIRAM_OCT \
             DISPLAY=rgb_display \
-            INDEV=gt911 \
-            --flash-size=4
-          ls -la build/
-          test -f build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-4.bin
+            INDEV=gt911
 
-      - name: Firmware-Artifact hochladen
+      - name: Gebaute .bin-Dateien einsammeln
+        working-directory: lvgl_micropython
+        run: |
+          mkdir -p ../firmware_out
+          find build -maxdepth 3 -name "*.bin" -exec cp -v {} ../firmware_out/ \;
+          ls -lh ../firmware_out/
+
+      - name: Firmware als Artifact hochladen
         uses: actions/upload-artifact@v4
         with:
-          name: crowpanel7-v3-lvgl9-firmware
-          path: lvgl_micropython/build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-4.bin
+          name: crowpanel7-lvgl9-firmware
+          path: firmware_out/*.bin
+          if-no-files-found: error
