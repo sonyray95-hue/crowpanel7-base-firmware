@@ -62,7 +62,7 @@ jobs:
           sed -i 's/#define LV_FONT_MONTSERRAT_20 0/#define LV_FONT_MONTSERRAT_20 1/' lib/lvgl/lv_conf_template.h
           sed -i 's/#define LV_FONT_MONTSERRAT_24 0/#define LV_FONT_MONTSERRAT_24 1/' lib/lvgl/lv_conf_template.h
 
-          python3 -c '
+          python3 - << 'EOF'
           p = "lib/lvgl/src/font/lv_font.h"
           src = open(p).read()
           decl = (
@@ -74,7 +74,7 @@ jobs:
           target = "LV_FONT_DECLARE(lv_font_montserrat_14)"
           assert target in src
           open(p, "w").write(src.replace(target, target + "\n" + decl, 1))
-          '
+          EOF
 
       - name: Frozen-Module (crowpanel7, sdcard, ntptime, urequests) vorbereiten
         run: |
@@ -103,7 +103,7 @@ jobs:
             BOARD_VARIANT=SPIRAM_OCT \
             DISPLAY=rgb_display \
             INDEV=gt911 \
-            FLASH_SIZE=4
+            --flash-size=4
           ls -la build/
           test -f build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-4.bin
 
