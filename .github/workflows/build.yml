@@ -1,4 +1,3 @@
-```yaml
 name: Build CrowPanel 7.0 Firmware
 
 on:
@@ -262,14 +261,3 @@ jobs:
           path: lvgl_micropython/build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-4.bin
           if-no-files-found: error
 
-### Was ich danach brauche
-
-Starte den Workflow und öffne in GitHub Actions den Schritt:
-
-**GT911 und SD-Treiber analysieren**
-
-Schicke mir dessen Ausgabe.
-
-Damit können wir die tatsächliche Treiberimplementierung untersuchen, statt weiter mit Vermutungen über GT911 und SD-Karte zu arbeiten.
-
-Wichtig: Dieser Workflow ist zunächst ein Diagnose-Build. Er behebt Touch und SD noch nicht und aktualisiert MicroPython auch nicht auf 1.29.0.
