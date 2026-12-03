@@ -45,11 +45,29 @@ jobs:
             lvgl_micropython
 
           cd lvgl_micropython
-
           git submodule update --init --recursive
 
       # --------------------------------------------------
-      # 4. Versionen und Treiber untersuchen
+      # 4. USB_SERIAL_JTAG fuer GPIO 19/20 (I2C) abschalten
+      # --------------------------------------------------
+      - name: USB_SERIAL_JTAG fuer GPIO 19/20 abschalten
+        working-directory: lvgl_micropython
+        run: |
+          set -e
+          SDK_FILE="lib/micropython/ports/esp32/boards/ESP32_GENERIC_S3/sdkconfig.board"
+          echo "Patching ${SDK_FILE}..."
+          cat << 'EOF' >> "${SDK_FILE}"
+
+          # CrowPanel 7 Fix: GPIO 19/20 fuer GT911-I2C freigeben (Konsole ueber UART0/CH340)
+          CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+          CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+          # CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG is not set
+          # CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+          # CONFIG_TINYUSB_CDC_ENABLED is not set
+          EOF
+
+      # --------------------------------------------------
+      # 5. Versionen und Treiber untersuchen
       # --------------------------------------------------
       - name: GT911 und SD-Treiber analysieren
         working-directory: lvgl_micropython
@@ -57,14 +75,12 @@ jobs:
           echo "======================================"
           echo "GIT VERSIONEN"
           echo "======================================"
-
           git rev-parse HEAD
           git submodule status
 
           echo "======================================"
           echo "GT911 UND POINTER FRAMEWORK"
           echo "======================================"
-
           find . -type f \( \
             -iname "*gt911*" -o \
             -iname "*pointer_framework*" \
@@ -73,7 +89,6 @@ jobs:
           echo "======================================"
           echo "GT911 PYTHON QUELLCODE"
           echo "======================================"
-
           find . -type f -name "gt911.py" \
             -not -path "*/.git/*" \
             -print -exec sed -n '1,300p' {} \;
@@ -81,7 +96,6 @@ jobs:
           echo "======================================"
           echo "POINTER FRAMEWORK QUELLCODE"
           echo "======================================"
-
           find . -type f -name "pointer_framework.py" \
             -not -path "*/.git/*" \
             -print -exec sed -n '1,300p' {} \;
@@ -89,7 +103,6 @@ jobs:
           echo "======================================"
           echo "SD KARTEN TREIBER"
           echo "======================================"
-
           find lib -type f \( \
             -iname "*sdcard*" -o \
             -iname "*sd_spi*" -o \
@@ -99,14 +112,19 @@ jobs:
           echo "======================================"
           echo "I2C UND SPI MODULE"
           echo "======================================"
-
           find api_drivers lib -type f \( \
             -iname "*i2c*" -o \
             -iname "*spi*" \
           \) 2>/dev/null | head -100
 
+          echo "======================================"
+          echo "ESP32-S3 USB / CONSOLE CONFIG"
+          echo "======================================"
+          grep -rn "USB_SERIAL_JTAG\|ESP_CONSOLE\|TINYUSB" \
+            lib/micropython/ports/esp32/boards/ESP32_GENERIC_S3/ 2>/dev/null || true
+
       # --------------------------------------------------
-      # 5. Custom C-Fonts generieren
+      # 6. Custom C-Fonts generieren
       # --------------------------------------------------
       - name: Custom C-Fonts einkompilieren
         working-directory: lvgl_micropython
@@ -114,10 +132,7 @@ jobs:
           set -e
 
           SANS_TTF="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-
-          DSEG_TTF=$(find /usr/share/fonts \
-            -iname "*DSEG7Classic*Bold*.ttf" | head -n 1)
-
+          DSEG_TTF=$(find /usr/share/fonts -iname "*DSEG7Classic*Bold*.ttf" | head -n 1)
           [ -z "$DSEG_TTF" ] && DSEG_TTF="$SANS_TTF"
 
           echo "Sans: $SANS_TTF"
@@ -149,7 +164,6 @@ jobs:
 
           if grep -q "const lv_font_t lv_font_montserrat_14" \
             lib/lvgl/src/font/lv_font_montserrat_14.c; then
-
             sed -i 's/^lv_font_t lv_font_/const lv_font_t lv_font_/' \
               lib/lvgl/src/font/lv_font_scada_*.c \
               lib/lvgl/src/font/lv_font_7seg_38.c
@@ -162,38 +176,29 @@ jobs:
           sed -i \
             's/#define LV_FONT_MONTSERRAT_16 0/#define LV_FONT_MONTSERRAT_16 1/' \
             lib/lvgl/lv_conf_template.h
-
           sed -i \
             's/#define LV_FONT_MONTSERRAT_20 0/#define LV_FONT_MONTSERRAT_20 1/' \
             lib/lvgl/lv_conf_template.h
-
           sed -i \
             's/#define LV_FONT_MONTSERRAT_24 0/#define LV_FONT_MONTSERRAT_24 1/' \
             lib/lvgl/lv_conf_template.h
 
           python3 - << 'EOF'
           p = "lib/lvgl/src/font/lv_font.h"
-
           src = open(p).read()
-
           decl = (
               "LV_FONT_DECLARE(lv_font_scada_14)\n"
               "LV_FONT_DECLARE(lv_font_scada_18)\n"
               "LV_FONT_DECLARE(lv_font_scada_24)\n"
               "LV_FONT_DECLARE(lv_font_7seg_38)\n"
           )
-
           target = "LV_FONT_DECLARE(lv_font_montserrat_14)"
-
           assert target in src
-
-          open(p, "w").write(
-              src.replace(target, target + "\n" + decl, 1)
-          )
+          open(p, "w").write(src.replace(target, target + "\n" + decl, 1))
           EOF
 
       # --------------------------------------------------
-      # 6. Frozen Modules vorbereiten
+      # 7. Frozen Modules vorbereiten
       # --------------------------------------------------
       - name: Frozen-Module vorbereiten
         run: |
@@ -201,39 +206,35 @@ jobs:
 
           mkdir -p lvgl_micropython/frozen_mods
 
-          cp repo/frozen/crowpanel7.py \
-            lvgl_micropython/frozen_mods/
+          if [ -f "repo/frozen/crowpanel7.py" ]; then
+            cp repo/frozen/crowpanel7.py lvgl_micropython/frozen_mods/
+            echo "Frozen hinzugefuegt: repo/frozen/crowpanel7.py"
+          elif [ -f "repo/crowpanel7.py" ]; then
+            cp repo/crowpanel7.py lvgl_micropython/frozen_mods/
+            echo "Frozen hinzugefuegt: repo/crowpanel7.py"
+          else
+            echo "WARNUNG: crowpanel7.py weder in repo/frozen/ noch in repo/ gefunden – uebersprungen."
+          fi
 
           for MOD in sdcard.py ntptime.py urequests.py; do
-
-            SRC=$(find lvgl_micropython/lib \
-              -name "$MOD" | head -n 1)
-
+            SRC=$(find lvgl_micropython/lib -name "$MOD" | head -n 1)
             if [ -n "$SRC" ]; then
-
               cp "$SRC" lvgl_micropython/frozen_mods/
-
               echo "Frozen hinzugefuegt: $SRC"
-
             else
-
               echo "WARNUNG: $MOD nicht gefunden"
-
             fi
-
           done
 
           FROZEN_ABS="$(pwd)/lvgl_micropython/frozen_mods"
-
           MANIFEST="lvgl_micropython/lib/micropython/ports/esp32/boards/ESP32_GENERIC_S3/manifest.py"
-
-          echo "freeze(\"$FROZEN_ABS\")" >> "$MANIFEST"
+          echo "freeze(\"${FROZEN_ABS}\")" >> "$MANIFEST"
 
           echo "=== Frozen Modules ==="
           ls -la lvgl_micropython/frozen_mods/
 
       # --------------------------------------------------
-      # 7. Firmware kompilieren
+      # 8. Firmware kompilieren
       # --------------------------------------------------
       - name: Firmware kompilieren
         working-directory: lvgl_micropython
@@ -246,13 +247,11 @@ jobs:
             --flash-size=4
 
           echo "=== Build-Ausgabe ==="
-
           ls -lah build/
-
           test -f build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-4.bin
 
       # --------------------------------------------------
-      # 8. Firmware hochladen
+      # 9. Firmware hochladen
       # --------------------------------------------------
       - name: Firmware-Artifact hochladen
         uses: actions/upload-artifact@v4
@@ -260,4 +259,3 @@ jobs:
           name: crowpanel7-v3-lvgl9-firmware
           path: lvgl_micropython/build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-4.bin
           if-no-files-found: error
-
