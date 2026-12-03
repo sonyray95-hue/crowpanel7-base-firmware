@@ -1,49 +1,104 @@
 name: Build CrowPanel 7.0 Firmware
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout Repo
-        uses: actions/checkout@v4
+    runs-on: ubuntu-latest
 
-      - name: Build-Werkzeuge installieren
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: System-Pakete und Schriftarten installieren
         run: |
           sudo apt-get update
-          sudo apt-get install -y git wget flex bison gperf python3 python3-pip \
-            python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
+          sudo apt-get install -y \
+            build-essential cmake ninja-build git \
+            python3-pip python3-venv \
+            libffi-dev libssl-dev dfu-util libusb-1.0-0 \
+            fonts-dejavu-core fonts-dseg
 
-      - name: lvgl_micropython herunterladen
+      - name: lvgl_micropython und Submodule klonen
         run: |
-          git clone https://github.com/lvgl-micropython/lvgl_micropython.git build_lvgl
+          git clone --depth 1 https://github.com/lvgl-micropython/lvgl_micropython.git lvgl_micropython
+          cd lvgl_micropython
+          git submodule update --init --recursive
 
-      - name: Frozen-Manifest erstellen
+      - name: Custom C-Fonts (Umlaute & 7-Segment) einkompilieren
+        working-directory: lvgl_micropython
         run: |
-          printf 'freeze("%s/frozen")\nrequire("sdcard")\nrequire("ntptime")\nrequire("urequests")\n' \
-            "$GITHUB_WORKSPACE" > "$GITHUB_WORKSPACE/custom_manifest.py"
+          SANS_TTF="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          DSEG_TTF=$(find /usr/share/fonts -iname "*DSEG7Classic*Bold*.ttf" | head -n 1)
+          [ -z "$DSEG_TTF" ] && DSEG_TTF="$SANS_TTF"
 
-      - name: Firmware kompilieren (4MB Flash, 8MB Octal PSRAM, LVGL 9)
-        working-directory: build_lvgl
+          for SZ in 14 18 24; do
+            npx --yes lv_font_conv --font "$SANS_TTF" --size $SZ --bpp 4 \
+              --format lvgl --lv-font-name lv_font_scada_${SZ} --no-compress \
+              --range 0x20-0x7E,0xA0-0xFF,0x20AC \
+              -o lib/lvgl/src/font/lv_font_scada_${SZ}.c
+          done
+
+          npx --yes lv_font_conv --font "$DSEG_TTF" --size 38 --bpp 4 \
+            --format lvgl --lv-font-name lv_font_7seg_38 --no-compress \
+            --range 0x20-0x3B \
+            -o lib/lvgl/src/font/lv_font_7seg_38.c
+
+          sed -i 's/#define LV_FONT_MONTSERRAT_16 0/#define LV_FONT_MONTSERRAT_16 1/' lib/lvgl/lv_conf_template.h
+          sed -i 's/#define LV_FONT_MONTSERRAT_20 0/#define LV_FONT_MONTSERRAT_20 1/' lib/lvgl/lv_conf_template.h
+          sed -i 's/#define LV_FONT_MONTSERRAT_24 0/#define LV_FONT_MONTSERRAT_24 1/' lib/lvgl/lv_conf_template.h
+
+          python3 -c '
+          p = "lib/lvgl/src/font/lv_font.h"
+          src = open(p).read()
+          decl = (
+              "LV_FONT_DECLARE(lv_font_scada_14)\n"
+              "LV_FONT_DECLARE(lv_font_scada_18)\n"
+              "LV_FONT_DECLARE(lv_font_scada_24)\n"
+              "LV_FONT_DECLARE(lv_font_7seg_38)\n"
+          )
+          target = "LV_FONT_DECLARE(lv_font_montserrat_14)"
+          assert target in src
+          open(p, "w").write(src.replace(target, target + "\n" + decl, 1))
+          '
+
+      - name: Frozen-Module (crowpanel7, sdcard, ntptime, urequests) vorbereiten
+        run: |
+          mkdir -p lvgl_micropython/frozen_mods
+          cp repo/frozen/crowpanel7.py lvgl_micropython/frozen_mods/
+
+          for MOD in sdcard.py ntptime.py urequests.py; do
+            SRC=$(find lvgl_micropython/lib -name "$MOD" | head -n 1)
+            if [ -n "$SRC" ]; then
+              cp "$SRC" lvgl_micropython/frozen_mods/
+              echo "Frozen hinzugefuegt: $SRC"
+            else
+              echo "WARNUNG: $MOD nicht gefunden"
+            fi
+          done
+
+          FROZEN_ABS="$(pwd)/lvgl_micropython/frozen_mods"
+          MANIFEST="lvgl_micropython/lib/micropython/ports/esp32/boards/ESP32_GENERIC_S3/manifest.py"
+          echo "freeze(\"$FROZEN_ABS\")" >> "$MANIFEST"
+
+      - name: Firmware kompilieren (ESP32-S3 Octal-PSRAM 4MB)
+        working-directory: lvgl_micropython
         run: |
           python3 make.py esp32 \
             BOARD=ESP32_GENERIC_S3 \
             BOARD_VARIANT=SPIRAM_OCT \
             DISPLAY=rgb_display \
             INDEV=gt911 \
-            FROZEN_MANIFEST="$GITHUB_WORKSPACE/custom_manifest.py" \
-            --flash-size=4 \
-            --optimize-size \
-            --enable-cdc-repl=n \
-            --enable-jtag-repl=n \
-            --enable-uart-repl=y
+            FLASH_SIZE=4
 
-      - name: Fertige .bin als Download bereitstellen
+      - name: Firmware-Artifact hochladen
         uses: actions/upload-artifact@v4
         with:
           name: crowpanel7-v3-lvgl9-firmware
-          path: build_lvgl/build/*.bin
+          path: lvgl_micropython/build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-4.bin
