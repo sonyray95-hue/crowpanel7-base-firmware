@@ -1,5 +1,3 @@
-YAML
-
 name: Build CrowPanel 7.0 Firmware
 
 on:
